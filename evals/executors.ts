@@ -1,8 +1,9 @@
 import { openai } from "@ai-sdk/openai";
-import { generateText, stepCountIs, type ToolSet } from "ai";
+import { generateText, type ModelMessage, stepCountIs, type ToolSet } from "ai";
 import { z } from "zod";
-import type { EvalData } from "./types";
-import { buildMessages } from "./utils";
+import { SYSTEM_PROMPT } from "../dist/agent/system/prompt";
+import type { EvalData, MultiTurnEvalData, MultiTurnResult } from "./types";
+import { buildMessages, buildMockedTools } from "./utils";
 
 type ToolDefinition = {
 	description: string;
@@ -79,5 +80,56 @@ export const singleTurnExecutorWithMocks = async (data: EvalData) => {
 		toolCalls: calls,
 		toolNames,
 		selectedAny: toolNames.length > 0,
+	};
+};
+
+export const multiTurnExecutorWithMocks = async (
+	data: MultiTurnEvalData,
+): Promise<MultiTurnResult> => {
+	const tools = buildMockedTools(data.mockTools);
+
+	const messages: ModelMessage[] = data.messages ?? [
+		{ role: "system", content: SYSTEM_PROMPT },
+		{ role: "user", content: data.prompt as string },
+	];
+
+	const result = await generateText({
+		model: openai(data.config?.model || "gpt-5-mini"),
+		messages,
+		tools,
+		stopWhen: stepCountIs(data.config?.maxSteps ?? 20),
+	});
+
+	const allToolCalls: string[] = [];
+	const steps = result.steps.map((step) => {
+		const stepToolCalls = (step.toolCalls ?? []).map((call) => {
+			allToolCalls.push(call.toolName);
+			return {
+				toolName: call.toolName,
+				args: "args" in call ? call.args : {},
+			};
+		});
+
+		const stepToolResults = (step.staticToolResults ?? []).map(
+			(toolResult) => ({
+				toolName: toolResult.toolName,
+				result: "results" in toolResult ? toolResult.results : {},
+			}),
+		);
+
+		return {
+			toolCalls: stepToolCalls.length > 0 ? stepToolCalls : undefined,
+			toolResults: stepToolResults.length > 0 ? stepToolResults : undefined,
+			text: step.text || undefined,
+		};
+	});
+
+	const toolsUsed = [...new Set(allToolCalls)];
+
+	return {
+		text: result.text,
+		steps,
+		toolsUsed,
+		toolCallOrder: allToolCalls,
 	};
 };
