@@ -9,11 +9,11 @@ interface MessageListProps {
 	messages: Message[];
 }
 
-export function MessageList({ messages }: MessageListProps) {
+export function MessageList({ messages }: Readonly<MessageListProps>) {
 	return (
 		<Box flexDirection="column" gap={1}>
 			{messages.map((message, index) => (
-				<Box key={index} flexDirection="column">
+				<Box key={`${message.role}-${index}`} flexDirection="column">
 					<Text color={message.role === "user" ? "blue" : "green"} bold>
 						{message.role === "user" ? "› You" : "› Assistant"}
 					</Text>
