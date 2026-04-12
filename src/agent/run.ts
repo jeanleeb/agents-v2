@@ -3,6 +3,14 @@ import { openai } from "@ai-sdk/openai";
 import { getTracer, Laminar } from "@lmnr-ai/lmnr";
 import { type ModelMessage, streamText } from "ai";
 import type { AgentCallbacks, ToolCallInfo } from "../types.ts";
+import {
+	calculateUsagePercentage,
+	compactConversation,
+	DEFAULT_THRESHOLD,
+	estimateMessagesTokens,
+	getModelLimits,
+	isOverThreshold,
+} from "./context/index.ts";
 import { filterCompatibleMessages } from "./system/filterMessages.ts";
 import { SYSTEM_PROMPT } from "./system/prompt.ts";
 import { tools } from "./tools/index.ts";
@@ -18,7 +26,19 @@ export const runAgent = async (
 	conversationHistory: ModelMessage[],
 	callbacks: AgentCallbacks,
 ): Promise<ModelMessage[]> => {
-	const workingHistory = filterCompatibleMessages(conversationHistory);
+	const modelLimits = getModelLimits(MODEL_NAME);
+
+	let workingHistory = filterCompatibleMessages(conversationHistory);
+
+	const precheckTokens = estimateMessagesTokens([
+		{ role: "system", content: SYSTEM_PROMPT },
+		...workingHistory,
+		{ role: "user", content: userMessage },
+	]);
+
+	if (isOverThreshold(precheckTokens.total, modelLimits.contextWindow, 0.01)) {
+		workingHistory = await compactConversation(workingHistory);
+	}
 
 	const messages: ModelMessage[] = [
 		{
@@ -33,6 +53,25 @@ export const runAgent = async (
 	];
 
 	let fullResponse = "";
+
+	const reportTokenUsage = () => {
+		if (callbacks.onTokenUsage) {
+			const usage = estimateMessagesTokens(messages);
+			callbacks.onTokenUsage({
+				inputTokens: usage.input,
+				outputTokens: usage.output,
+				totalTokens: usage.total,
+				contextWindow: modelLimits.contextWindow,
+				threshold: DEFAULT_THRESHOLD,
+				percentage: calculateUsagePercentage(
+					usage.total,
+					modelLimits.contextWindow,
+				),
+			});
+		}
+	};
+
+	reportTokenUsage();
 
 	while (true) {
 		const result = streamText({
@@ -92,12 +131,17 @@ export const runAgent = async (
 		if (streamError && !currentText) {
 			fullResponse = "Sorry about that.";
 			callbacks.onToken(fullResponse);
+			// Push the fallback assistant message so token reporting reflects it
+			messages.push({ role: "assistant", content: fullResponse });
+			reportTokenUsage();
 			break;
 		}
 
 		const finishReason = await result.finishReason;
 		const responseMessages = await result.response;
 		messages.push(...responseMessages.messages);
+
+		reportTokenUsage();
 
 		if (finishReason !== "tool-calls" || toolCalls.length === 0) {
 			break;
