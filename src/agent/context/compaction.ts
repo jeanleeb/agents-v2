@@ -1,8 +1,17 @@
-import { generateText, type ModelMessage } from "ai";
 import { openai } from "@ai-sdk/openai";
+import { generateText, type ModelMessage } from "ai";
 import { extractMessageText } from "./tokenEstimator.ts";
 
-const SUMMARIZATION_PROMPT = `
+const SUMMARIZATION_PROMPT = `You are a conversation summarizer. Your task is to create a concise summary of the conversation so far that preserves:
+
+1. Key decisions and conclusions reached
+2. Important context and facts mentioned
+3. Any pending tasks or questions
+4. The overall goal of the conversation
+
+Be concise but complete. The summary should allow the conversation to continue naturally.
+
+Conversation to summarize:
 `;
 
 /**
@@ -31,7 +40,33 @@ function messagesToText(messages: ModelMessage[]): string {
 export async function compactConversation(
 	messages: ModelMessage[],
 	model: string = "gpt-5-mini",
-): Promise<any> {
-	// Filter out system messages - they're handled separately
-	//
+): Promise<ModelMessage[]> {
+	const conversationMessages = messages.filter(
+		(message) => message.role !== "system",
+	);
+
+	if (conversationMessages.length === 0) {
+		return [];
+	}
+
+	const conversationText = messagesToText(conversationMessages);
+
+	const { text: summary } = await generateText({
+		model: openai(model),
+		prompt: SUMMARIZATION_PROMPT + conversationText,
+	});
+
+	const compactedMessages: ModelMessage[] = [
+		{
+			role: "user",
+			content: `[CONVERSATION SUMMARY]\nThe following content is a summary of the conversation so far:\n${summary}\nPlease continue where we left off.`,
+		},
+		{
+			role: "assistant",
+			content:
+				"I understand. I've reviewed the summary of our convo and I'm ready to continue. How can I help you?",
+		},
+	];
+
+	return compactedMessages;
 }
